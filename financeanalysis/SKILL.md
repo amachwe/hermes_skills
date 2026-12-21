@@ -25,7 +25,7 @@ Two scheduled runs, Monday to Friday, `Europe/London` time. Skip UK bank holiday
 | Run | Time | Purpose |
 |---|---|---|
 | Morning | 08:30-10:00 | Recommendations or Tracking (see Mode) |
-| Evening | after 17:00 | Daily P&L report for open positions only |
+| Evening | after 17:00 | Daily P&L report. Skipped silently if portfolio.md is missing or has no positions. |
 
 Also runs on demand when Azahar sends a command (see Rocket.Chat Commands) or `TEST FINANCE ANALYSIS`.
 
@@ -134,7 +134,9 @@ Post the mode to Rocket.Chat before starting.
 6. Post a short report to Rocket.Chat.
 
 ## Evening P&L Report
-Only if portfolio.md has open positions. Per position and total:
+**Check first.** If portfolio.md is missing, empty, or has only the header row (no positions), do not run. Stop straight away: no tool calls, no Rocket.Chat message, no file changes.
+
+Otherwise report per position and in total:
 - last close (p), change today (p and %);
 - unrealised P&L if sold at the close, in £ = (close − buy price) × quantity ÷ 100, minus buy costs (stamp duty + buy spread) and the estimated sell spread. This is the same round-trip basis as realised P&L;
 - distance to stop and target, days left to exit-by.
