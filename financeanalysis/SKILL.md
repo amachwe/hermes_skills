@@ -1,7 +1,7 @@
 ---
 name: financeanalysis
 description: Financial analysis of FTSE 100 shares for 1-4 week holds. Gives up to 3 buy recommendations, detects which were bought from the eToro portfolio, then tracks them daily (P&L, hold/sell advice) via Rocket.Chat until they are sold.
-version: 2.0.0
+version: 2.1.0
 platforms: [macos, linux]
 metadata:
   hermes:
@@ -34,7 +34,7 @@ Two scheduled runs, Monday to Friday, `Europe/London` time. Skip UK bank holiday
 | Run | Time | Purpose |
 |---|---|---|
 | Morning | 08:30-10:00 | Recommendations or Tracking (see Mode) |
-| Evening | after 17:00 | Daily P&L report. Skipped silently when no recommendation is bought (see Evening P&L Report). |
+| Evening | after 17:00 | Report on the whole eToro portfolio, with recommendation divergences highlighted. Skipped silently if the eToro portfolio is empty. |
 
 Also runs on demand when Azahar sends a command (see Rocket.Chat Commands) or `TEST FINANCE ANALYSIS`.
 
@@ -62,7 +62,9 @@ Also runs on demand when Azahar sends a command (see Rocket.Chat Commands) or `T
 - LSE tickers need the `.L` suffix: `VOD.L`, `BP.L`, `RR.L`. Share classes use a dash: `BT-A.L`. eToro uses the same symbols.
 - **LSE prices are in pence (GBp)** in both yfinance and eToro (`current_rate`, `open_rate_avg`, `open_rate`, `close_rate`). recommendations.md stores prices in pence. Label every number `p` or `£`.
 - eToro money fields are in **USD** (`*_usd`); use `etoro_get_sterling_returns` for £.
-- **Skill positions** are eToro holdings whose `symbol` matches an `accepted` row in recommendations.md. The eToro account also holds other things (crypto, other shares, copied traders): ignore them completely, never report them, and never treat them as mismatches.
+- **Skill positions** are eToro holdings whose `symbol` matches an `accepted` row in recommendations.md. The account also holds other things (crypto, other shares, copied traders).
+  - Morning runs give HOLD/SELL advice on skill positions only, and never treat other holdings as mismatches.
+  - The Evening report covers the **whole** eToro portfolio.
 - A response's `warnings` list is part of the answer: mention any warning in the report.
 - Benchmark: `^FTSE`.
 
@@ -72,13 +74,14 @@ All files live in this skill's directory. None of them may contain portfolio dat
 ### [recommendations.md](./recommendations.md) - the skill's own recommendations
 One row per recommendation, newest at the bottom. Never wiped; rows only change status.
 
-| Sent | Ticker | Signal | Entry ref (p) | Stop (p) | Target (p) | Status | Accepted | Exit by | Closed | Result % |
-|---|---|---|---|---|---|---|---|---|---|---|
-| 2026-01-05 | VOD.L | reversal without news | 72.4 | 69.0 | 77.5 | accepted | 2026-01-06 | 2026-02-03 | | |
+| Sent | Ticker | Signal | Entry ref (p) | Stop (p) | Target (p) | Status | Accepted | Exit by | Last advice | Closed | Result % |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| 2026-01-05 | VOD.L | reversal without news | 72.4 | 69.0 | 77.5 | accepted | 2026-01-06 | 2026-02-03 | HOLD 2026-01-12 | | |
 
 - **Status**: `pending` (sent, not bought), `accepted` (seen on eToro), `closed` (no longer held), `rejected` (Azahar sent `REJECT`), `expired` (not bought within 5 trading days).
 - **Accepted** = `opened_first` from eToro when first seen. **Exit by** = Accepted + 4 weeks.
 - **Closed** and **Result %** are filled in when the position disappears from eToro. Result % = (close rate ÷ open rate − 1) × 100, from eToro's closed trades. It's a percentage only, with no amounts.
+- **Last advice** = the latest morning HOLD/SELL call and its date, e.g. `SELL 2026-01-20`. It's the skill's own advice, kept so the evening report can tell whether it was followed.
 - Entry ref, Stop and Target are the recommendation's own levels, kept so they can be compared with what happened.
 
 ### [notes.md](./notes.md)
@@ -118,7 +121,7 @@ Run at the start of every morning run (before choosing the Mode), every Evening 
 3. **`accepted` recommendation no longer held** → sold. Call `etoro_get_closed_trades` with `days=60` and take that symbol's trades closed on or after Accepted. Set Status `closed`, Closed = latest close date, and Result % = the units-weighted (close rate ÷ open rate − 1) × 100 across those trades. Post a one-line result. If no closed trade is found, set Status `closed`, leave Result % empty and say so.
 4. **`pending` older than 5 trading days and not held** → set Status `expired` and mention it.
 5. Note any skill position with `all_have_stop_loss: false`: the recommendation's stop is then only a mental stop, not an order on eToro.
-6. Write only Status, Accepted, Exit by, Closed and Result % to recommendations.md. Never write units, prices paid or money amounts.
+6. Write only Status, Accepted, Exit by, Last advice, Closed and Result % to recommendations.md. Never write units, prices paid or money amounts.
 
 ## Mode
 Decide at the start of every morning run, **after** eToro Reconciliation:
@@ -148,20 +151,48 @@ Write the mode to notes.md `## State` and post it to Rocket.Chat before starting
 1. eToro Reconciliation has already run. The skill positions are the eToro holdings for `accepted` recommendations.
 2. For each skill position, take from eToro: `open_rate_avg`, `current_rate`, `pnl_pct`, and the £ return from `etoro_get_sterling_returns`. Fetch indicators with `yfinance_stock_tool` and the live price with `etoro_get_quotes`. Update baseline.md.
 3. Web search news for each skill position.
-4. Apply Exit rules, using the recommendation's Stop, Target and Exit by against eToro's live price. Give **HOLD** or **SELL** with a one-line reason.
+4. Apply Exit rules, using the recommendation's Stop, Target and Exit by against eToro's live price. Give **HOLD** or **SELL** with a one-line reason, and write it to the row's Last advice with today's date.
 5. Verification for any SELL, or a HOLD that overrides an Exit rule.
 6. Post a short report to Rocket.Chat. For each position include the entry ref vs actual open (`open_rate_avg`) and the slippage %.
 
 ## Evening P&L Report
-**Check first:** if recommendations.md has no `accepted` rows, stop straight away. Make no tool calls, send no Rocket.Chat message and change no files.
+Covers the **whole** eToro portfolio, then highlights where recommendations and what actually happened diverge.
 
-Otherwise run eToro Reconciliation (a position may have been sold today). If no `accepted` rows remain, stop silently. Else report, all figures fetched from eToro now:
-- per skill position: current rate (p) and today's change; `pnl_usd` and `pnl_pct`; `return_gbp` and `return_gbp_pct`; distance to Stop and Target (%); days left to Exit by;
-- total across skill positions;
-- closed this month: tickers with their Result % from recommendations.md, plus realised profit and fees in USD from `etoro_get_closed_trades` (eToro reports fees as negative numbers);
-- recommendation scorecard: count accepted / closed / expired / rejected, and the average Result % of closed ones.
+**Check first:** call `etoro_get_portfolio`. If eToro is unavailable, post "eToro unavailable - no evening report" and stop. If it has no holdings and no copied traders, stop silently: no other tool calls, no Rocket.Chat message, no file changes.
 
-These are eToro's own figures, so don't deduct estimated costs from them.
+Otherwise run eToro Reconciliation (a position may have been sold today), then post the report. All figures are fetched from eToro now.
+
+### 1. Portfolio
+- Totals: `value_usd`, `invested_usd`, `open_pnl_usd` / `open_pnl_pct`, `cash_usd`. Add the £ total return from `etoro_get_sterling_returns`.
+- One line per holding, largest first: symbol and name, `weight_pct`, `current_rate`, `pnl_pct`, and £ return %. Mark skill positions with ★.
+- Copied traders: one line each (value and open P&L).
+- Today's change: compare with yesterday's snapshot from `etoro_get_snapshots` (days=7). If there's none, skip it.
+- Closed today: from `etoro_get_closed_trades` (days=1): symbol, profit and fees in USD (eToro reports fees as negative numbers).
+- Mention any eToro `warnings`.
+
+### 2. Recommendations: divergences
+Compare recommendations.md with eToro and list only the rows where something diverged, each with a short "action" line. Check for:
+
+| Divergence | How to detect |
+|---|---|
+| SELL advised, still held | Last advice is `SELL` and the ticker is still on eToro |
+| Stop hit, still held | `current_rate` ≤ Stop |
+| Target hit, still held | `current_rate` ≥ Target. Say "consider taking profit" |
+| Past Exit by, still held | today > Exit by (time stop not followed) |
+| Sold without SELL advice | Status changed to `closed` today, and Last advice wasn't `SELL`. Give Result % |
+| Bought late | Accepted is more than 2 trading days after Sent |
+| Entry slippage > 1% | `open_rate_avg` vs Entry ref differs by more than 1% |
+| Added to after accepting | `opened_last` is later than Accepted |
+| No stop-loss order | `all_have_stop_loss` is `false` on a skill position |
+| Bought a rejected or expired idea | a ticker held on eToro whose latest row is `rejected` or `expired` |
+| Still pending | `pending` rows, with how many trading days old |
+
+If nothing diverged, say "All recommendations followed."
+
+### 3. Scorecard
+Count accepted / closed / expired / rejected recommendations. Give the average Result % of closed ones, and how many closed ones followed the skill's advice.
+
+These are eToro's own figures, so don't deduct estimated costs from them. Keep the report compact: one line per holding, one line per divergence.
 Finally call `etoro_save_snapshot` once.
 
 ## Exit rules
@@ -217,7 +248,7 @@ Trigger: Azahar sends `TEST FINANCE ANALYSIS`.
 2. Use **only** `test_recommendations.md`, `test_notes.md` and `test_baseline.md`. Never read or write the real files in test mode.
 3. Call the eToro tools once (`etoro_get_portfolio`, `etoro_get_quotes`) to show they work. Report only that they answered and how many holdings there are, not the amounts. Don't call `etoro_save_snapshot`.
 4. Run Recommendations with real market data, prefix every message with `[TEST]`, and write the picks to test_recommendations.md as `pending`.
-5. Simulate acceptance: pretend each pick was opened today at its entry ref. Keep this simulated holding in memory only, never in a file. Mark the picks `accepted`, then run Tracking and the Evening P&L Report on the simulated holdings, using real current prices.
+5. Simulate acceptance: pretend each pick was opened today at its entry ref. Keep this simulated holding in memory only, never in a file. Mark the picks `accepted`, then run Tracking on the simulated holdings, using real current prices. For the Evening P&L Report, show section 1 for the real eToro portfolio as counts and percentages only, then sections 2-3 for the simulated recommendations.
 6. Post the full contents of each `test_*.md` file to Rocket.Chat so Azahar can check the file writing.
 7. Delete only the `test_*.md` files, then confirm "Test mode done, test files posted above and removed".
 

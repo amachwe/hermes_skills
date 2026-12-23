@@ -1,2 +1,2 @@
-| Sent | Ticker | Signal | Entry ref (p) | Stop (p) | Target (p) | Status | Accepted | Exit by | Closed | Result % |
-|---|---|---|---|---|---|---|---|---|---|---|
+| Sent | Ticker | Signal | Entry ref (p) | Stop (p) | Target (p) | Status | Accepted | Exit by | Last advice | Closed | Result % |
+|---|---|---|---|---|---|---|---|---|---|---|---|
