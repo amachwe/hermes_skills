@@ -1,7 +1,7 @@
 ---
 name: financeanalysis
 description: Financial analysis of FTSE 100 shares for 1-4 week holds. Gives up to 3 buy recommendations, detects which were bought from the eToro portfolio, then tracks them daily (P&L, hold/sell advice) via Rocket.Chat until they are sold.
-version: 2.1.0
+version: 2.4.0
 platforms: [macos, linux]
 metadata:
   hermes:
@@ -34,7 +34,7 @@ Two scheduled runs, Monday to Friday, `Europe/London` time. Skip UK bank holiday
 | Run | Time | Purpose |
 |---|---|---|
 | Morning | 08:30-10:00 | Recommendations or Tracking (see Mode) |
-| Evening | after 17:00 | Report on the whole eToro portfolio, with recommendation divergences highlighted. Skipped silently if the eToro portfolio is empty. |
+| Evening | after 17:00 | Report on the whole eToro portfolio, with recommendation divergences highlighted. Skipped silently if the eToro portfolio is empty and there are no sales to report. |
 
 Also runs on demand when Azahar sends a command (see Rocket.Chat Commands) or `TEST FINANCE ANALYSIS`.
 
@@ -59,10 +59,11 @@ Also runs on demand when Azahar sends a command (see Rocket.Chat Commands) or `T
 | `etoro_check_gain` | Whether the whole account is above a gain threshold. Not used for per-position decisions. |
 
 ### Data rules
-- LSE tickers need the `.L` suffix: `VOD.L`, `BP.L`, `RR.L`. Share classes use a dash: `BT-A.L`. eToro uses the same symbols.
+- LSE tickers need the `.L` suffix: `VOD.L`, `BP.L`, `RR.L`. Share classes use a dash: `BT-A.L`. eToro usually uses the same symbol, but not always: BT is `BT-A.L` in yfinance and `BT.L` on eToro.
+- **Match holdings, quotes and closed trades by the row's `eToro` symbol**, never by Ticker. When checking whether a share is already held, compare eToro symbols (or company names if unsure).
 - **LSE prices are in pence (GBp)** in both yfinance and eToro (`current_rate`, `open_rate_avg`, `open_rate`, `close_rate`). recommendations.md stores prices in pence. Label every number `p` or `£`.
 - eToro money fields are in **USD** (`*_usd`); use `etoro_get_sterling_returns` for £.
-- **Skill positions** are eToro holdings whose `symbol` matches an `accepted` row in recommendations.md. The account also holds other things (crypto, other shares, copied traders).
+- **Skill positions** are eToro holdings whose `symbol` matches the `eToro` symbol of an `accepted` row in recommendations.md. The account also holds other things (crypto, other shares, copied traders).
   - Morning runs give HOLD/SELL advice on skill positions only, and never treat other holdings as mismatches.
   - The Evening report covers the **whole** eToro portfolio.
 - A response's `warnings` list is part of the answer: mention any warning in the report.
@@ -74,19 +75,24 @@ All files live in this skill's directory. None of them may contain portfolio dat
 ### [recommendations.md](./recommendations.md) - the skill's own recommendations
 One row per recommendation, newest at the bottom. Never wiped; rows only change status.
 
-| Sent | Ticker | Signal | Entry ref (p) | Stop (p) | Target (p) | Status | Accepted | Exit by | Last advice | Closed | Result % |
-|---|---|---|---|---|---|---|---|---|---|---|---|
-| 2026-01-05 | VOD.L | reversal without news | 72.4 | 69.0 | 77.5 | accepted | 2026-01-06 | 2026-02-03 | HOLD 2026-01-12 | | |
+| Sent | Ticker | eToro | Signal | Entry ref (p) | Stop (p) | Target (p) | Status | Accepted | Exit by | Last advice | Closed | Result % |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 2026-01-05 | VOD.L | VOD.L | reversal without news | 72.4 | 69.0 | 77.5 | accepted | 2026-01-06 | 2026-02-03 | HOLD 2026-01-12 | | |
 
-- **Status**: `pending` (sent, not bought), `accepted` (seen on eToro), `closed` (no longer held), `rejected` (Azahar sent `REJECT`), `expired` (not bought within 5 trading days).
+- **Ticker** = yfinance symbol. **eToro** = the symbol eToro uses for the same share, checked when recommending.
+- **Status**: `pending` (sent, not bought), `accepted` (seen on eToro), `closed` (no longer held), `rejected` (Azahar sent `REJECT`), `expired` (not bought, and replaced or withdrawn because the recommendation changed).
 - **Accepted** = `opened_first` from eToro when first seen. **Exit by** = Accepted + 4 weeks.
 - **Closed** and **Result %** are filled in when the position disappears from eToro. Result % = (close rate ÷ open rate − 1) × 100, from eToro's closed trades. It's a percentage only, with no amounts.
 - **Last advice** = the latest morning HOLD/SELL call and its date, e.g. `SELL 2026-01-20`. It's the skill's own advice, kept so the evening report can tell whether it was followed.
-- Entry ref, Stop and Target are the recommendation's own levels, kept so they can be compared with what happened.
+- Entry ref, Stop and Target are the recommendation's own levels, kept so they can be compared with what happened. Never edit them, or Sent, Ticker, eToro or Signal, after the row is written.
+- A `pending` row stays exactly as sent until it is bought, rejected or changed (see Pending recommendations).
 
 ### [notes.md](./notes.md)
-- `## State` - **never wiped**: `mode` (recommendations / awaiting_acceptance / tracking) and `last_run`. Nothing else.
+- `## State` - **never wiped**: `mode` (recommendations / awaiting_acceptance / tracking), `last_run`, and `unreported` (recommendations closed or bought late since the last evening report, as ticker and event only, no amounts). Nothing else.
 - `## Run notes` - wiped at the start of each run, then short dated lines during the run. No portfolio data.
+
+### [reference_cases.md](./reference_cases.md) - expected outcomes
+Read-only. Made-up inputs with the outcome each rule should give, used in Test Mode. Never edit it during a run and never treat its data as real.
 
 ### [baseline.md](./baseline.md) - market baseline
 Not a table. Overwrite it each time with one bullet per fact, max ~10 lines:
@@ -117,35 +123,55 @@ Confirm each command back in one line. If a message is ambiguous, ask.
 Run at the start of every morning run (before choosing the Mode), every Evening run, and on `SYNC`.
 
 1. Call `etoro_get_portfolio`. Index the holdings by `symbol`.
-2. **`pending` recommendation now held on eToro** → bought. Set Status `accepted`, Accepted = the holding's `opened_first`, and Exit by = Accepted + 4 weeks. Post "Accepted on eToro: <ticker> (<name>), opened <date> at <open_rate_avg>p vs entry ref <entry ref>p."
-3. **`accepted` recommendation no longer held** → sold. Call `etoro_get_closed_trades` with `days=60` and take that symbol's trades closed on or after Accepted. Set Status `closed`, Closed = latest close date, and Result % = the units-weighted (close rate ÷ open rate − 1) × 100 across those trades. Post a one-line result. If no closed trade is found, set Status `closed`, leave Result % empty and say so.
-4. **`pending` older than 5 trading days and not held** → set Status `expired` and mention it.
+2. **Recommendation now held on eToro** → bought, if the ticker's latest row passes one of these checks:
+   - `pending`, and `opened_first` is on or after Sent;
+   - `expired` or `rejected`, and `opened_first` is on or after Sent and no more than 4 weeks after it (a late purchase). Track it like any other, add "<ticker> bought after <expired/rejected>" to `unreported`, and say so in the post. Exit rules apply as normal, so the first advice may be SELL.
+
+   If `opened_first` is before Sent, Azahar already held the share: leave the row unchanged, don't treat it as a skill position, and say so in one line.
+   When bought, set Status `accepted`, Accepted = the holding's `opened_first`, and Exit by = Accepted + 4 weeks. Post "Accepted on eToro: <ticker> (<name>), opened <date> at <open_rate_avg>p vs entry ref <entry ref>p." If `all_have_stop_loss` is `false`, add: "No stop-loss on eToro - place the stop at <Stop>p."
+3. **`accepted` recommendation no longer held** → sold. Call `etoro_get_closed_trades` with `days=60` and take that symbol's trades closed on or after Accepted. Set Status `closed`, Closed = latest close date, and Result % = the units-weighted (close rate ÷ open rate − 1) × 100 across those trades. Add "<ticker> closed" to `unreported` and post a one-line result. If no closed trade is found, set Status `closed`, leave Result % empty and say so.
+4. **`pending` and not held** → leave the row unchanged, however old it is. Only the morning check in Pending recommendations can expire it.
 5. Note any skill position with `all_have_stop_loss: false`: the recommendation's stop is then only a mental stop, not an order on eToro.
 6. Write only Status, Accepted, Exit by, Last advice, Closed and Result % to recommendations.md. Never write units, prices paid or money amounts.
 
 ## Mode
 Decide at the start of every morning run, **after** eToro Reconciliation:
 
-1. Any `accepted` recommendation → **tracking**. Any `pending` ones get a one-line reminder at the end of the tracking report.
-2. Any `pending` recommendation, none accepted → **awaiting_acceptance**. Re-send a one-line reminder ("To accept, buy on eToro") with tickers and entry refs. If the oldest is more than 3 trading days old, add: "Prices have moved since - still planning to buy, or REJECT?" Then stop.
+1. Any `accepted` recommendation → **tracking**. Any `pending` ones get the change check in Pending recommendations (withdraw only, no new picks) and one line each at the end of the tracking report.
+2. Any `pending` recommendation, none accepted → **awaiting_acceptance**. Follow Pending recommendations, then stop.
 3. Otherwise → **recommendations**.
 
 Write the mode to notes.md `## State` and post it to Rocket.Chat before starting.
+
+## Pending recommendations
+A recommendation that has not been accepted is **not updated until the recommendation changes**. Never refresh its Sent date, entry ref, stop or target, and never add a second row for the same idea.
+
+Check each `pending` row every morning, using fresh prices and news. It has **changed** only if:
+- the signal no longer holds, or a different signal now applies to that ticker;
+- the live price is at or below its Stop, or at or above its Target;
+- the remaining move from the live price to its Target no longer meets the minimum in Costs.
+
+Price moves within those limits, age, a recalculated ATR, or another stock ranking slightly higher are **not** changes.
+
+- **Nothing changed**: don't touch recommendations.md and don't screen for new picks. Post one line: "Recommendations unchanged: <tickers> with original entry refs. To accept, buy on eToro."
+- **Something changed**: set only the changed rows to `expired` and post the reason for each. Leave unchanged rows as they are. In awaiting_acceptance mode, then run Procedure for Recommendations to fill the freed places (up to 3 `pending` in total). In tracking mode, make no new picks.
+
+A changed idea on the same ticker is a new `pending` row with today's Sent date; the old row stays as `expired`.
 
 ## Procedure for Recommendations
 1. Get the current FTSE 100 constituents from a reliable source (LSE / FTSE Russell / a recent reputable list), convert to `.L` tickers.
 2. Fetch all of them with one `yfinance_stock_tool` call (`periods=["5d","30d","90d","1y"]`). Skip and note any ticker with missing data; error out only if more than 10 are missing.
 3. Create or update baseline.md.
-4. Screen for candidates using the signals in Knowledge. Use recommendations.md: avoid re-recommending a ticker that closed with a loss in the last 4 weeks unless the signal is new. Shortlist about 10.
+4. Screen for candidates using the signals in Knowledge. Leave out every ticker already held on eToro (from `etoro_get_portfolio`), whoever recommended it. Use recommendations.md: avoid re-recommending a ticker that closed with a loss in the last 4 weeks unless the signal is new. Shortlist about 10.
 5. For the shortlist:
    - web search for news, earnings dates and analyst revisions;
    - `calculate_volatility_tool` for ATR, volatility and beta;
    - `compare_return_means` for the last ~20 sessions vs the prior year, when the case rests on a recent move being unusual.
 6. Pick up to 3 where the expected move clearly beats costs (see Costs). If none qualify, recommend nothing and say why. That is a valid outcome.
 7. Check the picks are not highly correlated with each other (correlation > 0.7 → keep only the stronger one).
-8. Verification (see below).
-9. Post to Rocket.Chat, one short block per stock: ticker and name, signal, entry reference price (p, use `etoro_get_quotes` ask), stop (p), target (p), key risk, verification result. End with: "To accept, buy on eToro. It will be picked up automatically."
-10. Add one `pending` row per pick to recommendations.md.
+8. Look up each pick with `etoro_get_quotes` and confirm the company name matches. If the yfinance ticker is not found, find the eToro symbol. Drop any pick with no eToro instrument and say so. Then do Verification (see below).
+9. Post to Rocket.Chat, one short block per stock: ticker and name, signal, entry reference price (p, use `etoro_get_quotes` ask), stop (p), target (p), key risk, verification result. End with: "To accept, buy on eToro and place the stop shown as a stop-loss order. It will be picked up automatically." The skill only checks prices when it runs, so it cannot act on a stop between runs.
+10. Add one `pending` row per new pick to recommendations.md. Never rewrite or duplicate an existing `pending` row.
 
 ## Procedure for Tracking (morning)
 1. eToro Reconciliation has already run. The skill positions are the eToro holdings for `accepted` recommendations.
@@ -158,9 +184,14 @@ Write the mode to notes.md `## State` and post it to Rocket.Chat before starting
 ## Evening P&L Report
 Covers the **whole** eToro portfolio, then highlights where recommendations and what actually happened diverge.
 
-**Check first:** call `etoro_get_portfolio`. If eToro is unavailable, post "eToro unavailable - no evening report" and stop. If it has no holdings and no copied traders, stop silently: no other tool calls, no Rocket.Chat message, no file changes.
+**Check first:** call `etoro_get_portfolio`. If eToro is unavailable, post "eToro unavailable - no evening report" and stop. If it has no holdings and no copied traders, stop silently (no Rocket.Chat message, no file changes) only when all of these are also true:
+- recommendations.md has no `accepted` rows;
+- `unreported` in notes.md is `none`;
+- `etoro_get_closed_trades` (days=1) shows nothing closed today.
 
-Otherwise run eToro Reconciliation (a position may have been sold today), then post the report. All figures are fetched from eToro now.
+In every other case, including an empty portfolio where any of these is false, send the report. If nothing is held after reconciliation, put "No open positions" in place of the holding lines.
+
+First run eToro Reconciliation (a position may have been sold today), then post the report. All figures are fetched from eToro now.
 
 ### 1. Portfolio
 - Totals: `value_usd`, `invested_usd`, `open_pnl_usd` / `open_pnl_pct`, `cash_usd`. Add the £ total return from `etoro_get_sterling_returns`.
@@ -179,12 +210,12 @@ Compare recommendations.md with eToro and list only the rows where something div
 | Stop hit, still held | `current_rate` ≤ Stop |
 | Target hit, still held | `current_rate` ≥ Target. Say "consider taking profit" |
 | Past Exit by, still held | today > Exit by (time stop not followed) |
-| Sold without SELL advice | Status changed to `closed` today, and Last advice wasn't `SELL`. Give Result % |
+| Sold without SELL advice | `unreported` lists the ticker as closed, and Last advice wasn't `SELL`. Give Result % |
 | Bought late | Accepted is more than 2 trading days after Sent |
 | Entry slippage > 1% | `open_rate_avg` vs Entry ref differs by more than 1% |
 | Added to after accepting | `opened_last` is later than Accepted |
 | No stop-loss order | `all_have_stop_loss` is `false` on a skill position |
-| Bought a rejected or expired idea | a ticker held on eToro whose latest row is `rejected` or `expired` |
+| Bought a rejected or expired idea | `unreported` lists the ticker as bought after expired/rejected, or a held ticker's latest row is still `rejected` or `expired` and it was opened on or after Sent |
 | Still pending | `pending` rows, with how many trading days old |
 
 If nothing diverged, say "All recommendations followed."
@@ -193,7 +224,7 @@ If nothing diverged, say "All recommendations followed."
 Count accepted / closed / expired / rejected recommendations. Give the average Result % of closed ones, and how many closed ones followed the skill's advice.
 
 These are eToro's own figures, so don't deduct estimated costs from them. Keep the report compact: one line per holding, one line per divergence.
-Finally call `etoro_save_snapshot` once.
+Finally call `etoro_save_snapshot` once, and set `unreported` back to `none` once the report has been posted.
 
 ## Exit rules
 Set when recommending, and stored in recommendations.md:
@@ -245,12 +276,13 @@ If the variables are not set or the call fails, write **"Second-model verificati
 ## Test Mode
 Trigger: Azahar sends `TEST FINANCE ANALYSIS`.
 1. Confirm on Rocket.Chat: "Entering test mode".
-2. Use **only** `test_recommendations.md`, `test_notes.md` and `test_baseline.md`. Never read or write the real files in test mode.
+2. Use **only** `test_recommendations.md`, `test_notes.md` and `test_baseline.md`. Never read or write the real files in test mode, except to read reference_cases.md.
 3. Call the eToro tools once (`etoro_get_portfolio`, `etoro_get_quotes`) to show they work. Report only that they answered and how many holdings there are, not the amounts. Don't call `etoro_save_snapshot`.
 4. Run Recommendations with real market data, prefix every message with `[TEST]`, and write the picks to test_recommendations.md as `pending`.
 5. Simulate acceptance: pretend each pick was opened today at its entry ref. Keep this simulated holding in memory only, never in a file. Mark the picks `accepted`, then run Tracking on the simulated holdings, using real current prices. For the Evening P&L Report, show section 1 for the real eToro portfolio as counts and percentages only, then sections 2-3 for the simulated recommendations.
-6. Post the full contents of each `test_*.md` file to Rocket.Chat so Azahar can check the file writing.
-7. Delete only the `test_*.md` files, then confirm "Test mode done, test files posted above and removed".
+6. Work through every case in reference_cases.md from the rules alone, in memory, with no tool calls or file changes for the made-up share. Post the pass count and one line per FAIL (case ID, expected, got). Say which cases could not be checked. Never mark a case PASS without working it out.
+7. Post the full contents of each `test_*.md` file to Rocket.Chat so Azahar can check the file writing.
+8. Delete only the `test_*.md` files, then confirm "Test mode done, test files posted above and removed".
 
 ## Knowledge
 Evidence for predicting 1-4 week returns, as rules. The edge is small and costs matter more than exit tuning.
