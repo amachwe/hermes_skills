@@ -53,6 +53,18 @@ Fixed inputs and expected outcomes for checking that the skill's rules are being
 | P8 | Three `pending`, one has changed, none accepted | Only that row `expired`; other two untouched; at most one new pick |
 | P9 | One `accepted`; one `pending` has changed | `pending` row `expired`; no new pick |
 
+## Material difference
+The latest `AAA.L` row is as in Defaults, signal "reversal without news". ATR14 is 2p. Today is within 4 weeks of Sent.
+
+| ID | Given | Expected |
+|---|---|---|
+| D1 | `expired` (too little move left); same signal, no news, price now 101p | Left out: not materially different |
+| D2 | `expired` (stop reached); same signal, no news, price now 95p | Allowed: 5p is more than 2 × ATR14 |
+| D3 | `rejected`; same signal, no news, price now 95p | Left out: price alone is not enough after a rejection |
+| D4 | `rejected`; results since Sent beat forecasts, signal now post-earnings drift | Allowed; the post says what changed |
+| D5 | `closed` at a loss; same signal, no news, price now 90p | Left out: price alone is not enough after a loss |
+| D6 | `pending`, signal still holds; a second signal also applies | Row unchanged, no new row |
+
 ## Tracking (all `accepted`, Accepted 2026-01-06)
 | ID | Given | Expected |
 |---|---|---|
