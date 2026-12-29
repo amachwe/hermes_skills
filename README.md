@@ -35,7 +35,7 @@ These are defined in both files. If you change one, change the other, and deploy
 
 - the request format (`VALIDATION REQUEST`) and the reply format (`VALIDATION RESULT`);
 - the case types: `BUY`, `BUY MORE`, `SELL` and `HOLD`;
-- the reason labels that decide what happens next: `Not checked:` and `Wrong number:`;
+- the reason labels that decide what happens next: `Not checked:`, `Wrong number:` and `Stop price:`;
 - the rules for stop, target, minimum move and signals.
 
 After a change, send `TEST FINANCE ANALYSIS` on Rocket.Chat. It also works through [reference_cases.md](financeanalysis/reference_cases.md).

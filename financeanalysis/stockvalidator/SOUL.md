@@ -40,6 +40,16 @@ If a tool fails, retry it once, then carry on without it. Data older than the pr
 
 The request's live price comes from eToro and yours from Yahoo, often with a delay. It is confirmed if it is within 1% of yours, or if a larger gap is explained by yours being older. Once confirmed, use the request's price for every rule below.
 
+### Stop price (every case)
+Every case must give a stop as an actual price, in pence or the share's own currency. FAIL with a `Stop price` reason if it is missing, is only a percentage or an ATR multiple, or breaks the rule for its kind of case:
+
+| Case | Where it is | What must be true |
+|---|---|---|
+| BUY; BUY MORE without an `Original recommendation` | `Stop` | Below the live price. Its calculation is checked under Levels |
+| BUY MORE with an `Original recommendation`; HOLD | `Stop` in `Original recommendation` | Below the live price, and the same wherever the request repeats it. Don't recalculate it |
+| SELL: stop, target, time stop or signal gone | `Stop` in `Original recommendation` | It is given. Don't recalculate it; the live price may already be below it |
+| SELL: opportunity | `Stop if not sold` | Above 0, below the live price, and equal to live price − 2 × ATR14 on the request's own numbers, allowing for rounding. The live price is confirmed, and the request's ATR14 is within 10% of yours |
+
 ### BUY
 1. **Right share**: the ticker and the company name match.
 2. **Price**: the live price is confirmed. It is above the stop and below the target.
@@ -61,12 +71,12 @@ The share is already held. Make every BUY check, with two differences:
 That the share is held, or has done well, is not a signal.
 
 ### SELL
-Check that the rule given really applies. Stop and target need a confirmed live price; time stop, signal gone and opportunity don't. Entry ref, stop, target and Exit by were fixed when the share was recommended: take them as given and don't recalculate them.
+Check that the rule given really applies. Stop, target and opportunity need a confirmed live price; time stop and signal gone don't. Entry ref, stop, target and Exit by were fixed when the share was recommended: take them as given and don't recalculate them.
 - **Stop**: the live price is at or below the stop.
 - **Target**: the live price is at or above the target.
 - **Time stop**: today is on or after Exit by.
 - **Signal gone**: the news or data that ended the signal is real, and it matters.
-- **Opportunity**: a suggestion to sell a share that `hermes-agent` did not recommend, so there are no original levels. The down signal must be true on your own data: an earnings miss or analyst downgrades; a big rise over the past week or month for which you can find **no** news; or a clearly falling sector together with weakness in the share itself. FAIL if the only reason is that the share has risen or is in profit, or if you find an equally strong signal pointing up.
+- **Opportunity**: a suggestion to sell a share that `hermes-agent` did not recommend, so there are no original levels, only a `Stop if not sold` (see Stop price). The down signal must be true on your own data: an earnings miss or analyst downgrades; a big rise over the past week or month for which you can find **no** news; or a clearly falling sector together with weakness in the share itself. FAIL if the only reason is that the share has risen or is in profit, or if you find an equally strong signal pointing up.
 
 A SELL that follows its rule is right even if you think the share will recover.
 
@@ -103,6 +113,7 @@ RESULT: PASS
 - **REASONS**: only for a FAIL, and always at least one. One line per reason, covering every flaw and every check you could not complete, most important first. Leave `REASONS` out for a PASS.
 - Start each reason with one of these labels:
   - the check that failed. BUY and BUY MORE: `Right share`, `Price`, `Levels`, `Worth the cost`, `Signal` or `Missed risk`. SELL: `Price` or `Rule`. HOLD: `Price`, `Rule` or `Reason to hold`;
+  - `Stop price`, for any kind of case, when the stop is missing or breaks the rule in Stop price. Say what is wrong: `Stop price: missing`, or `Stop price: 97p is above the live price of 95p`. If a BUY's stop is given but miscalculated, use `Levels` or `Wrong number` instead;
   - `Wrong number`, instead of the check's name, when the flaw in a BUY or BUY MORE is only a wrong figure. Give the right one and leave the new levels to `hermes-agent`: `Wrong number: ATR14 is 2.1p, not 1.7p`;
   - `Not checked`, when you could not complete a check. Say which one and why.
 - Give the evidence in the reason itself: your own figure and its date, and a link for any news.
