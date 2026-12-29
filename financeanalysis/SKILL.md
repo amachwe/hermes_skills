@@ -1,7 +1,7 @@
 ---
 name: financeanalysis
 description: Financial analysis of FTSE 100 shares for 1-4 week holds. Gives at most 3 recommendations per run (buys and sells together), detects which were bought from the eToro portfolio, then tracks them daily (P&L, hold/sell advice) via Rocket.Chat until they are sold. Also recommends selling or buying more of shares held at a profit.
-version: 2.8.0
+version: 2.9.0
 platforms: [macos, linux]
 metadata:
   hermes:
@@ -166,7 +166,7 @@ Check each `pending` row every morning, using fresh prices and news. It has **ch
 
 Price moves within those limits, age, a recalculated ATR, another stock ranking higher, or a second signal appearing while the first still holds are **not** changes.
 
-- **Nothing changed**: don't touch recommendations.md and don't screen for new picks. Post one line: "Recommendations unchanged: <tickers> with original entry refs. To accept, buy on eToro."
+- **Nothing changed**: don't touch recommendations.md and don't screen for new picks. Post one line: "Recommendations unchanged: <each ticker with its original entry ref and stop>. To accept, buy on eToro and place the stop."
 - **Something changed**: set only the changed rows to `expired` and post the reason for each. Leave unchanged rows as they are. In awaiting_acceptance mode, then run Procedure for Recommendations to fill the freed places (up to 3 `pending` in total). In tracking mode, make no new picks.
 
 A changed idea on the same ticker is a new `pending` row with today's Sent date; the old row stays as `expired`. It must pass the Material difference check first.
@@ -203,7 +203,7 @@ If it isn't materially different, leave the candidate out before Verification an
 3. Web search news for each skill position.
 4. Apply Exit rules, using the recommendation's Stop, Target and Exit by against eToro's live price. Decide **HOLD** or **SELL** with a one-line reason.
 5. Do Opportunities in profitable holdings and apply the Recommendation limit. Then do Verification for the chosen cases: any SELL, and any HOLD that overrides the Target rule. Then write the final HOLD or SELL to the row's Last advice with today's date.
-6. Post a short report to Rocket.Chat. For each position include the entry ref vs actual open (`open_rate_avg`) and the slippage %.
+6. Post a short report to Rocket.Chat. For each position include the HOLD or SELL, the stop price (see Stop price is mandatory), the entry ref vs actual open (`open_rate_avg`) and the slippage %.
 
 ## Opportunities in profitable holdings
 Every morning run, in every mode, look for a reason to sell or buy more of each share that is **in the green**: any holding from `etoro_get_portfolio` with `pnl_pct` above 0, whoever recommended it. Do this after the mode's own procedure has made its decisions, but before Verification, so the Recommendation limit can be applied to everything together. If something fails here, skip it, say so, and carry on with the rest of the run.
@@ -226,7 +226,7 @@ Assess single shares only, on any exchange. The signals in Knowledge are about s
 - If a holding is in profit in USD but its £ return is not positive, say so.
 
 3. Apply the Recommendation limit, then send the chosen SELL and BUY MORE cases to the validator (see Verification). Post only those it allows.
-4. Post a block headed **"Opportunities in the green"**: one short block per SELL or BUY MORE with ticker and name, `pnl_pct`, signal, reason, live price, key risk and validator result, plus entry ref, stop and target for BUY MORE. Then one line naming the shares with no opportunity, and one for those not assessed or skipped. If nothing is in profit, post "No holdings in profit today."
+4. Post a block headed **"Opportunities in the green"**: one short block per SELL or BUY MORE with ticker and name, `pnl_pct`, signal, reason, live price, stop price, key risk and validator result, plus entry ref and target for BUY MORE. Then one line naming the shares with no opportunity, and one for those not assessed or skipped. If nothing is in profit, post "No holdings in profit today."
 
 Don't add opportunities to recommendations.md or any other file. They are worked out again each morning, and saving them there would confuse eToro Reconciliation. They are advice only: Azahar places any trade.
 
@@ -283,6 +283,18 @@ Set when recommending, and stored in recommendations.md:
 - **Signal gone**: SELL if the reason for the trade no longer holds (e.g. bad news on a "reversal without news" trade).
 
 Only the Target rule may be overridden with a HOLD. That needs a stated reason and a `PASS` from the validator (see Verification). The stop, time stop and signal gone rules are never overridden.
+
+### Stop price is mandatory
+Every BUY, BUY MORE, SELL and HOLD posted in a morning run gives a stop as an actual price, labelled `p` or the share's own currency. Never write only a percentage, an ATR multiple or "mental stop".
+
+| Advice | Stop to give |
+|---|---|
+| BUY; BUY MORE on a share that isn't a skill position | entry ref − 2 × ATR14 |
+| HOLD, SELL or BUY MORE on a skill position | The row's Stop, unchanged. For a SELL by the stop rule, say it has been reached |
+| SELL: opportunity | live price − 2 × ATR14, worded "sell now; if you don't, stop at <price>". Add it to the validation request as `Stop if not sold: <price>` |
+
+- A stop you work out must be above 0 and below the live price. If it can't be worked out (e.g. no ATR14), don't make that recommendation: say "<ticker> left out - no stop price available". Never guess one.
+- Before posting, check that every recommendation in the message has its stop price. Picks that are dropped or held back are not recommendations, so they get none.
 
 If the actual open (`open_rate_avg`) differs from the entry ref by more than 1%, say so. Keep the stop and target as recommended.
 Exits shape risk; they do not create an edge. Don't tune them to look good.
