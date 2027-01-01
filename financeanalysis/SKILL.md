@@ -1,7 +1,7 @@
 ---
 name: financeanalysis
 description: Financial analysis of FTSE 100 shares for 1-4 week holds. Gives at most 3 recommendations per run (buys and sells together), detects which were bought from the eToro portfolio, then tracks them daily (P&L, hold/sell advice) via Rocket.Chat until they are sold. Also recommends selling or buying more of shares held at a profit.
-version: 2.10.0
+version: 2.11.0
 platforms: [macos, linux]
 metadata:
   hermes:
@@ -34,7 +34,7 @@ Two scheduled runs, Monday to Friday, `Europe/London` time. Skip UK bank holiday
 | Run | Time | Purpose |
 |---|---|---|
 | Morning | 08:30-10:00 | Recommendations or Tracking (see Mode), then Opportunities in profitable holdings |
-| Evening | after 17:00 | Report on the whole eToro portfolio, with recommendation divergences highlighted. Skipped silently if the eToro portfolio is empty and there are no sales to report. |
+| Evening | after 17:00 | £ synopsis, then a detailed report on the whole eToro portfolio, with recommendation divergences highlighted. Skipped silently if the eToro portfolio is empty and there are no sales to report. |
 
 Also runs on demand when Azahar sends a command (see Rocket.Chat Commands) or `TEST FINANCE ANALYSIS`.
 
@@ -63,7 +63,7 @@ Also runs on demand when Azahar sends a command (see Rocket.Chat Commands) or `T
 - LSE tickers need the `.L` suffix: `VOD.L`, `BP.L`, `RR.L`. Share classes use a dash: `BT-A.L`. eToro usually uses the same symbol, but not always: BT is `BT-A.L` in yfinance and `BT.L` on eToro.
 - **Match holdings, quotes and closed trades by the row's `eToro` symbol**, never by Ticker. When checking whether a share is already held, compare eToro symbols (or company names if unsure).
 - **LSE prices are in pence (GBp)** in both yfinance and eToro (`current_rate`, `open_rate_avg`, `open_rate`, `close_rate`). recommendations.md stores prices in pence. Label every number `p` or `£`. Shares listed elsewhere are priced in their own currency: label them with it (e.g. USD).
-- eToro money fields are in **USD** (`*_usd`); use `etoro_get_sterling_returns` for £.
+- eToro money fields are in **USD** (`*_usd`); use `etoro_get_sterling_returns` for £. The Evening report shows money in £ only (see Converting to £).
 - **Skill positions** are eToro holdings whose `symbol` matches the `eToro` symbol of an `accepted` row in recommendations.md. The account also holds other things (crypto, other shares, copied traders).
   - Morning runs give HOLD/SELL advice on skill positions only, and never treat other holdings as mismatches. Opportunities in profitable holdings is separate, and covers every share held at a profit.
   - The Evening report covers the **whole** eToro portfolio.
@@ -240,17 +240,35 @@ Covers the **whole** eToro portfolio, then highlights where recommendations and 
 
 In every other case, including an empty portfolio where any of these is false, send the report. If nothing is held after reconciliation, put "No open positions" in place of the holding lines.
 
-First run eToro Reconciliation (a position may have been sold today), then post the report. All figures are fetched from eToro now.
+First run eToro Reconciliation (a position may have been sold today), then post the report as one message: the Synopsis first, then the Detail. All figures are fetched from eToro now. Never write any of them to notes.md or another file.
 
-### 1. Portfolio
-- Totals: `value_usd`, `invested_usd`, `open_pnl_usd` / `open_pnl_pct`, `cash_usd`. Add the £ total return from `etoro_get_sterling_returns`.
-- One line per holding, largest first: symbol and name, `weight_pct`, `current_rate`, `pnl_pct`, and £ return %. Mark skill positions with ★.
-- Copied traders: one line each (value and open P&L).
-- Today's change: compare with yesterday's snapshot from `etoro_get_snapshots` (days=7). If there's none, skip it.
-- Closed today: from `etoro_get_closed_trades` (days=1): symbol, profit and fees in USD (eToro reports fees as negative numbers).
+### Converting to £
+- **Every money amount in this report is in £.** Convert each `*_usd` figure as USD ÷ GBP/USD, using `gbpusd_now` from `etoro_get_sterling_returns`. Use that one rate for the whole report, never the rate in baseline.md.
+- If that tool gives no rate after one retry, use `GBPUSD=X` from `yfinance_stock_tool` and name the source. If there is no rate at all, say "GBP conversion unavailable" and show the amounts in USD, labelled as USD. Never guess a rate.
+- Share prices are not converted: LSE prices stay in `p`. Show a USD price with its £ equivalent in brackets, and any other currency as it is, labelled.
+
+### Synopsis
+Exactly these lines, before anything else:
+```
+Portfolio: £<current value>
+Change since yesterday: <+/-£amount> (<+/-%>)
+GBP/USD: <rate>
+```
+- **Current value** = `value_usd` from the `etoro_get_portfolio` totals, converted. It covers the whole account, including cash and copied traders. Don't use the total from `etoro_get_sterling_returns`, which leaves those out.
+- **Change** = current value − the previous snapshot's `value_gbp`, and that amount ÷ the previous `value_gbp` for the %. Take the newest snapshot dated **before today** from `etoro_get_snapshots` (days=14), and use its `value_gbp` as it is: it was converted at that day's rate, so the change includes currency movement.
+- If that snapshot isn't from yesterday (e.g. on a Monday), write "Change since <date>" instead. If there is none, write "Change since yesterday: not available (no earlier snapshot)".
+
+### Detail
+
+#### 1. Portfolio
+- Totals in £: invested, open P&L and cash, converted from `invested_usd`, `open_pnl_usd` and `cash_usd`. Add the total `return_gbp` and `return_gbp_pct` from `etoro_get_sterling_returns`, labelled "£ return including currency, excluding copied traders".
+- What moved the value: currency effect = previous `value_usd` ÷ today's rate − previous `value_gbp`; the rest of the change is "market, trades, and any deposits or withdrawals". Skip this if there is no earlier snapshot.
+- One line per holding, largest first: symbol and name, `weight_pct`, `current_rate`, and `value_gbp`, `return_gbp` and `return_gbp_pct` from `etoro_get_sterling_returns`. If a holding is missing there, convert its `value_usd` and say its £ return is not available. Mark skill positions with ★.
+- Copied traders: one line each (value and open P&L, converted to £).
+- Closed today: from `etoro_get_closed_trades` (days=1): symbol, profit and fees converted to £ at today's rate (eToro reports fees as negative numbers).
 - Mention any eToro `warnings`.
 
-### 2. Recommendations: divergences
+#### 2. Recommendations: divergences
 Compare recommendations.md with eToro and list only the rows where something diverged, each with a short "action" line. Check for:
 
 | Divergence | How to detect |
@@ -269,11 +287,11 @@ Compare recommendations.md with eToro and list only the rows where something div
 
 If nothing diverged, say "All recommendations followed."
 
-### 3. Scorecard
+#### 3. Scorecard
 Count accepted / closed / expired / rejected recommendations. Give the average Result % of closed ones, and how many closed ones followed the skill's advice.
 
 These are eToro's own figures, so don't deduct estimated costs from them. Keep the report compact: one line per holding, one line per divergence.
-Finally call `etoro_save_snapshot` once, and set `unreported` back to `none` once the report has been posted.
+Finally, after the report has been posted, call `etoro_save_snapshot` once (tomorrow's change is measured from it), and set `unreported` back to `none` once the report has been posted.
 
 ## Exit rules
 Set when recommending, and stored in recommendations.md:
@@ -443,7 +461,7 @@ Trigger: Azahar sends `TEST FINANCE ANALYSIS`.
 2. Use **only** `test_recommendations.md`, `test_notes.md` and `test_baseline.md`. Never read or write the real files in test mode, except to read reference_cases.md.
 3. Call the eToro tools once (`etoro_get_portfolio`, `etoro_get_quotes`) to show they work. Report only that they answered and how many holdings there are, not the amounts. Don't call `etoro_save_snapshot`.
 4. Run Recommendations with real market data, prefix every message with `[TEST]`, and write the picks to test_recommendations.md as `pending`.
-5. Simulate acceptance: pretend each pick was opened today at its entry ref. If no pick got `PASS`, say so and go to step 6. Keep this simulated holding in memory only, never in a file. Mark the picks `accepted`, then run Tracking on the simulated holdings, using real current prices. Run Opportunities in profitable holdings on the simulated holdings too, treating them as in profit. For the Evening P&L Report, show section 1 for the real eToro portfolio as counts and percentages only, then sections 2-3 for the simulated recommendations.
+5. Simulate acceptance: pretend each pick was opened today at its entry ref. If no pick got `PASS`, say so and go to step 6. Keep this simulated holding in memory only, never in a file. Mark the picks `accepted`, then run Tracking on the simulated holdings, using real current prices. Run Opportunities in profitable holdings on the simulated holdings too, treating them as in profit. For the Evening P&L Report, show the Synopsis and section 1 for the real eToro portfolio as counts, percentages and the GBP/USD rate only, then sections 2-3 for the simulated recommendations.
 6. Work through every case in reference_cases.md from the rules alone, in memory, with no tool calls or file changes for the made-up share. Post the pass count and one line per FAIL (case ID, expected, got). Say which cases could not be checked. Never mark a case PASS without working it out.
 7. Post the full contents of each `test_*.md` file to Rocket.Chat so Azahar can check the file writing.
 8. Delete only the `test_*.md` files, then confirm "Test mode done, test files posted above and removed".

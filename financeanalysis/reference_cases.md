@@ -112,6 +112,10 @@ The latest `AAA.L` row is as in Defaults, signal "reversal without news". ATR14 
 | E6 | Accepted 2026-01-08 (3 trading days after Sent) | Divergence: bought late |
 | E7 | `all_have_stop_loss` is `false` | Divergence: no stop-loss order |
 | E8 | Accepted 2026-01-06, open 100p, price 102p, stop-loss set, Last advice HOLD, no other rows | "All recommendations followed." |
+| E9 | `value_usd` 1,270, GBP/USD 1.27, yesterday's snapshot `value_gbp` £980 | Synopsis first: £1,000.00, +£20.00 (+2.04%), GBP/USD 1.27 |
+| E10 | Monday; newest earlier snapshot is Friday's | "Change since <Friday's date>", not "since yesterday" |
+| E11 | No snapshot before today | Value shown; change "not available (no earlier snapshot)" |
+| E12 | `value_usd` 1,270, now 1.27; previous snapshot `value_usd` 1,270, `value_gbp` £1,016 | Change −£16.00 (−1.57%), all of it currency effect |
 
 ## Always true
 | ID | Check |
